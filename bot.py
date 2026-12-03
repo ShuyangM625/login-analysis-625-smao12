@@ -137,12 +137,128 @@ def part3_failure_rates(log, emp):
     for i, r in rates.head(15).iterrows():
         lines.append(f"| {i + 1} | {r.UserName} | {'Yes' if r.IsEmployee else 'No'} | "
                      f"{r.TotalAttempts:,} | {r.FailedLogins:,} | {r.FailureRatePct:.2f}% |")
+
+    chart_path, fence, flagged = failure_rate_chart(rates)
+    lines += ["", f"![Top usernames by failure rate]({chart_path.relative_to(ROOT).as_posix()})", "",
+              f"- Highlighted: failure rate above the extreme-outlier fence "
+              f"(Q3 + 3×IQR = {fence:.2f}%): {', '.join(flagged)}"]
+    return lines
+
+
+def failure_rate_chart(rates, top_n=20):
+    """Horizontal bar chart of the top-N failure rates. Bars above the Tukey
+    extreme-outlier fence (Q3 + 3*IQR over all usernames) are highlighted."""
+    accent, muted, ink, ink2 = "#e0531f", "#c4c4c4", "#191919", "#666666"
+    median = rates["FailureRatePct"].median()
+    q1, q3 = rates["FailureRatePct"].quantile([0.25, 0.75])
+    fence = q3 + 3 * (q3 - q1)
+    top = rates.head(top_n).iloc[::-1]  # reversed so rank 1 is drawn at the top
+    is_outlier = top["FailureRatePct"] > fence
+
+    fig, ax = plt.subplots(figsize=(9, 7))
+    ax.barh(top["UserName"], top["FailureRatePct"],
+            color=[accent if f else muted for f in is_outlier], height=0.7)
+    for y, (_, r) in enumerate(top.iterrows()):
+        if r.FailureRatePct > fence:
+            who = "employee" if r.IsEmployee else "non-employee"
+            ax.text(r.FailureRatePct + 1, y,
+                    f"{r.FailureRatePct:.1f}%  ({r.FailedLogins:,} of {r.TotalAttempts:,}, {who})",
+                    va="center", fontsize=9, color=ink)
+    ax.axvline(median, color=ink2, lw=1, zorder=0,
+               label=f"median, all {len(rates)} usernames ({median:.1f}%)")
+    ax.axvline(fence, color=ink2, lw=1, ls="--", zorder=0,
+               label=f"outlier fence, Q3+3×IQR ({fence:.1f}%)")
+    ax.legend(loc="center right", frameon=False, fontsize=9, labelcolor=ink2)
+    ax.set_xlim(0, 130)
+    ax.set_xticks(range(0, 101, 20))
+    ax.xaxis.set_major_formatter(matplotlib.ticker.PercentFormatter())
+    ax.set_xlabel("Failure rate (failed ÷ total attempts)", color=ink2)
+    ax.set_title(f"Top {top_n} usernames by login failure rate", loc="left", fontsize=13, color=ink)
+    ax.tick_params(colors=ink2, labelsize=9)
+    for s in ("top", "right"):
+        ax.spines[s].set_visible(False)
+    for s in ("left", "bottom"):
+        ax.spines[s].set_color(muted)
+    fig.tight_layout()
+
+    CHART_DIR.mkdir(exist_ok=True)
+    chart_path = CHART_DIR / "failure_rate_top_usernames.png"
+    fig.savefig(chart_path, dpi=150)
+    plt.close(fig)
+    flagged = list(top.loc[is_outlier, "UserName"][::-1])
+    return chart_path, fence, flagged
+
+
+AS_OF = pd.Timestamp("2022-12-01")
+
+
+def part4_access_exceptions(log, emp):
+    """Post-termination logins, inactive current employees, non-employee attempts."""
+    emp = emp.assign(
+        EmployeeName=emp["FirstName"].replace("", pd.NA) + " " + emp["LastName"].replace("", pd.NA),
+        EndDateParsed=pd.to_datetime(emp["EndDate"].replace("", None), format="%m/%d/%Y"),
+    )
+    lines = []
+
+    # 1. Logins 1+ days after termination. Blank EndDate stays null and is excluded.
+    joined = log.merge(emp[["UserName", "EmployeeName", "EndDateParsed"]], on="UserName", how="inner")
+    after = joined[joined["EndDateParsed"].notna()
+                   & ((joined["Date"] - joined["EndDateParsed"]).dt.days >= 1)].copy()
+    after["LogEntry"] = after["LogEntry"].astype(int)
+    post = pd.DataFrame({
+        "LogEntry": after["LogEntry"],
+        "EmployeeName": after["EmployeeName"],
+        "EndDate": after["EndDateParsed"].dt.strftime("%Y-%m-%d"),
+        "LoginDate": after["Date"].dt.strftime("%Y-%m-%d"),
+        "LoginSuccess": after["LoginSuccess"],
+    }).sort_values("LogEntry")
+    post.to_csv(ROOT / "post_termination_logins.csv", index=False)
+    summary = (after.groupby(["UserName", "EmployeeName", "EndDateParsed"])
+               .agg(Logins=("LogEntry", "size"),
+                    Successes=("LoginSuccess", lambda s: int((s == "Success").sum())),
+                    First=("Date", "min"), Last=("Date", "max"))
+               .reset_index().sort_values("Logins", ascending=False))
+    lines += ["## Logins after termination", "",
+              f"- Logins dated 1+ days after the employee's EndDate: **{len(post):,}** "
+              f"from **{len(summary)}** employees (full list: `post_termination_logins.csv`)", "",
+              "| UserName | Employee | EndDate | Logins after | Succeeded | First | Last |",
+              "|---|---|---|---:|---:|---|---|"]
+    lines += [f"| {r.UserName} | {r.EmployeeName} | {r.EndDateParsed:%Y-%m-%d} | {r.Logins:,} | "
+              f"{r.Successes:,} | {r.First:%Y-%m-%d} | {r.Last:%Y-%m-%d} |" for r in summary.itertuples()]
+
+    # 2. Current employees (blank EndDate) with 1+ login, last login 30+ days before AS_OF.
+    current = emp.loc[emp["EndDateParsed"].isna(), "UserName"]
+    last = log[log["UserName"].isin(current)].groupby("UserName")["Date"].max()
+    inactive = pd.DataFrame({"UserName": last.index,
+                             "LastLoginDate": last.values,
+                             "TimeToLogin": (AS_OF - last).dt.days.values})
+    inactive = (inactive[inactive["TimeToLogin"] >= 30]
+                .sort_values(["TimeToLogin", "UserName"], ascending=[False, True]))
+    inactive["LastLoginDate"] = inactive["LastLoginDate"].dt.strftime("%Y-%m-%d")
+    inactive.to_csv(ROOT / "inactive_employees.csv", index=False)
+    lines += ["", "## Inactive current employees (30+ days)", "",
+              f"- As of {AS_OF:%Y-%m-%d}; current = blank EndDate; only employees with at least one login. "
+              f"Found: **{len(inactive)}**", "",
+              "| UserName | LastLoginDate | TimeToLogin (days) |", "|---|---|---:|"]
+    lines += [f"| {r.UserName} | {r.LastLoginDate} | {r.TimeToLogin} |" for r in inactive.itertuples()]
+
+    # 3. Attempts whose username is not in the employee file.
+    non_emp = log[~log["UserName"].isin(emp["UserName"])]
+    ok = int((non_emp["LoginSuccess"] == "Success").sum())
+    bad = int((non_emp["LoginSuccess"] == "Failure").sum())
+    by_country = non_emp.loc[non_emp["LoginSuccess"] == "Failure", "Country"].value_counts()
+    lines += ["", "## Non-employee login attempts", "",
+              f"- Attempts with no matching employee: **{len(non_emp):,}** "
+              f"(usernames: {', '.join(sorted(non_emp['UserName'].unique()))})",
+              f"- Succeeded: **{ok:,}** · Failed: **{bad:,}**", "",
+              "| Country | Failed attempts |", "|---|---:|"]
+    lines += [f"| {c} | {n:,} |" for c, n in by_country.items()]
     return lines
 
 
 def main():
     log, emp = load_data()
-    sections = [part1_basic_stats, part2_employee_logins, part3_failure_rates]
+    sections = [part1_basic_stats, part2_employee_logins, part3_failure_rates, part4_access_exceptions]
     out = [f"# FACTS — ACC {COURSE}, {NETID}", "",
            "_Generated by `bot.py`. Do not edit by hand; re-run `python bot.py`._", ""]
     for section in sections:
