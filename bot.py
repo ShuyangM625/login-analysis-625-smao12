@@ -6,6 +6,7 @@ from pathlib import Path
 import matplotlib
 matplotlib.use("Agg")  # render charts to files; no display needed
 import matplotlib.pyplot as plt
+import numpy as np
 import pandas as pd
 
 ROOT = Path(__file__).resolve().parent
@@ -426,10 +427,86 @@ def holiday_chart(summary):
     return chart_path
 
 
+MIN_MILES = 100     # below this, treat a location change as geolocation noise
+MAX_GROUND_MPH = 65  # faster than this between logins means the trip couldn't be driven
+
+
+def part7_travel(log, emp):
+    """US logins only: for each user's consecutive attempts, distance, elapsed time
+    and implied speed. Flag pairs >= MIN_MILES apart needing > MAX_GROUND_MPH."""
+    us = log[log["Country"] == "United States"].copy()
+    us["Timestamp"] = us["Date"] + pd.to_timedelta(us["LoginTime"])
+    us["Lat"] = us["Latitude"].astype(float)
+    us["Lon"] = us["Longitude"].astype(float)
+    us["N"] = us["LogEntry"].astype(int)
+    us = us.sort_values(["UserName", "Timestamp", "N"])
+
+    cols = ["LogEntry", "Timestamp", "State", "IPAddress", "Lat", "Lon", "LoginSuccess"]
+    prev = us.groupby("UserName")[cols].shift()
+    pairs = us.join(prev.add_prefix("Prev")).dropna(subset=["PrevLogEntry"])
+
+    lat1, lon1, lat2, lon2 = (np.radians(pairs[c].astype(float)) for c in ["PrevLat", "PrevLon", "Lat", "Lon"])
+    a = np.sin((lat2 - lat1) / 2) ** 2 + np.cos(lat1) * np.cos(lat2) * np.sin((lon2 - lon1) / 2) ** 2
+    pairs["DistanceMiles"] = 2 * 3958.8 * np.arcsin(np.sqrt(a))
+    pairs["HoursBetween"] = (pairs["Timestamp"] - pairs["PrevTimestamp"]).dt.total_seconds() / 3600
+    # Zero elapsed time with real distance = infinite speed (always flagged); leave as null otherwise.
+    pairs["ImpliedMPH"] = pairs["DistanceMiles"] / pairs["HoursBetween"].where(pairs["HoursBetween"] > 0)
+    pairs["SameDay"] = pairs["Timestamp"].dt.normalize() == pairs["PrevTimestamp"].dt.normalize()
+
+    far = pairs["DistanceMiles"] >= MIN_MILES
+    too_fast = (pairs["ImpliedMPH"] > MAX_GROUND_MPH) | (pairs["HoursBetween"] <= 0)
+    flags = pairs[far & too_fast]
+
+    names = emp.set_index("UserName")
+    out = pd.DataFrame({
+        "UserName": flags["UserName"],
+        "EmployeeName": flags["UserName"].map(names["FirstName"] + " " + names["LastName"]),  # null if not an employee
+        "PrevLogEntry": flags["PrevLogEntry"],
+        "PrevDateTime": flags["PrevTimestamp"].dt.strftime("%Y-%m-%d %H:%M:%S"),
+        "PrevState": flags["PrevState"], "PrevIP": flags["PrevIPAddress"],
+        "PrevLat": flags["PrevLat"], "PrevLon": flags["PrevLon"], "PrevLoginSuccess": flags["PrevLoginSuccess"],
+        "LogEntry": flags["LogEntry"],
+        "DateTime": flags["Timestamp"].dt.strftime("%Y-%m-%d %H:%M:%S"),
+        "State": flags["State"], "IP": flags["IPAddress"],
+        "Lat": flags["Lat"], "Lon": flags["Lon"], "LoginSuccess": flags["LoginSuccess"],
+        "DistanceMiles": flags["DistanceMiles"].round(1),
+        "HoursBetween": flags["HoursBetween"].round(2),
+        "ImpliedMPH": flags["ImpliedMPH"].round(1),
+        "SameDay": flags["SameDay"],
+    }).sort_values(["UserName", "PrevDateTime"])
+    out.to_csv(ROOT / "distance_flags.csv", index=False)
+
+    moved = pairs[far]
+    lines = ["## Travel between consecutive U.S. logins", "",
+             f"- U.S. attempts: {len(us):,}; consecutive same-user pairs: {len(pairs):,}",
+             f"- Rule: flag if distance ≥ {MIN_MILES} mi **and** implied speed > {MAX_GROUND_MPH} mph "
+             "(faster than continuous highway driving, so the trip would require a flight). "
+             f"Below {MIN_MILES} mi is treated as geolocation noise "
+             f"({(pairs['DistanceMiles'] > 0).sum():,} pairs moved at all; 99th percentile "
+             f"{pairs.loc[pairs['DistanceMiles'] > 0, 'DistanceMiles'].quantile(0.99):.1f} mi).",
+             f"- **Flagged pairs: {len(out):,}**; **same day: {int(out['SameDay'].sum()):,}**. "
+             "Full list: `distance_flags.csv`",
+             f"- Pairs ≥ {MIN_MILES} mi apart: {len(moved):,}; on the same day: {int(moved['SameDay'].sum()):,}; "
+             f"fastest implied speed: {moved['ImpliedMPH'].max():,.1f} mph "
+             f"(pairs above 500 mph, faster than a commercial jet: {int((moved['ImpliedMPH'] > 500).sum())})", "",
+             "| UserName | Flagged pairs | Route (states) | Distance (mi) | Hours between | Implied mph |",
+             "|---|---:|---|---|---|---|"]
+    for user, f in flags.groupby("UserName"):
+        routes = ", ".join(sorted({" ↔ ".join(sorted([a, b])) for a, b in zip(f["PrevState"], f["State"])}))
+        lines.append(f"| {user} | {len(f)} | {routes} | {f['DistanceMiles'].min():,.0f}–{f['DistanceMiles'].max():,.0f} "
+                     f"| {f['HoursBetween'].min():.1f}–{f['HoursBetween'].max():.1f} "
+                     f"| {f['ImpliedMPH'].min():.0f}–{f['ImpliedMPH'].max():.0f} |")
+        all_switches = moved[(moved["UserName"] == user)
+                             & (moved["DistanceMiles"] >= f["DistanceMiles"].min() * 0.9)]
+        lines.append(f"|  ↳ all {len(all_switches)} switches on this route, incl. slower ones "
+                     f"(weekends / multi-day gaps) | | | | | |")
+    return lines
+
+
 def main():
     log, emp = load_data()
     sections = [part1_basic_stats, part2_employee_logins, part3_failure_rates,
-                part4_access_exceptions, part5_missing_entries, part6_holidays]
+                part4_access_exceptions, part5_missing_entries, part6_holidays, part7_travel]
     out = [f"# FACTS — ACC {COURSE}, {NETID}", "",
            "_Generated by `bot.py`. Do not edit by hand; re-run `python bot.py`._", ""]
     for section in sections:
