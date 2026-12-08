@@ -311,10 +311,125 @@ def part5_missing_entries(log, emp):
     return lines
 
 
+HOLIDAYS = {
+    "Memorial Day": "2022-05-30",
+    "Independence Day": "2022-07-04",
+    "Labor Day": "2022-09-05",
+    "Thanksgiving": "2022-11-24",
+}
+
+
+def part6_holidays(log, emp):
+    """Compare each holiday with the average of every non-holiday day in the log
+    that falls on the same weekday (all Mondays / all Thursdays)."""
+    holiday_dates = {name: pd.Timestamp(d) for name, d in HOLIDAYS.items()}
+    daily = log.groupby("Date").agg(
+        Attempts=("LogEntry", "size"),
+        Successful=("LoginSuccess", lambda s: int((s == "Success").sum())),
+        Users=("UserName", "nunique"),
+    )
+    daily["Weekday"] = daily.index.dayofweek
+    normal = daily[~daily.index.isin(list(holiday_dates.values()))]
+    sunday_mean = normal.loc[normal["Weekday"] == 6, "Attempts"].mean()
+
+    rows = []
+    for name, day in holiday_dates.items():
+        base = normal[normal["Weekday"] == day.dayofweek]
+        actual = daily.loc[day]
+        on_day = log[log["Date"] == day]
+        top_user, top_n = on_day["UserName"].value_counts().index[0], on_day["UserName"].value_counts().iloc[0]
+        top_rows = on_day[on_day["UserName"] == top_user]
+        rows.append({
+            "Holiday": name,
+            "Date": f"{day:%Y-%m-%d}",
+            "Weekday": f"{day:%A}",
+            "ActualAttempts": int(actual["Attempts"]),
+            "ActualSuccessful": int(actual["Successful"]),
+            "ActualUsers": int(actual["Users"]),
+            "BaselineDays": len(base),
+            "BaselineMeanAttempts": round(base["Attempts"].mean(), 1),
+            "BaselineMinAttempts": int(base["Attempts"].min()),
+            "BaselineMaxAttempts": int(base["Attempts"].max()),
+            "BaselineMeanSuccessful": round(base["Successful"].mean(), 1),
+            "BaselineMeanUsers": round(base["Users"].mean(), 1),
+            "AttemptsPctOfBaseline": round(actual["Attempts"] / base["Attempts"].mean() * 100, 1),
+            "SuccessfulPctOfBaseline": round(actual["Successful"] / base["Successful"].mean() * 100, 1),
+            "SundayMeanAttempts": round(sunday_mean, 1),
+            "TopUser": top_user,
+            "TopUserAttempts": int(top_n),
+            "TopUserFailed": int((top_rows["LoginSuccess"] == "Failure").sum()),
+            "TopUserMainCountry": top_rows["Country"].value_counts().index[0],
+            "AttemptsExcludingTopUser": int(actual["Attempts"] - top_n),
+        })
+    summary = pd.DataFrame(rows)
+    summary.to_csv(ROOT / "holiday_summary.csv", index=False)
+    chart_path = holiday_chart(summary)
+
+    lines = ["## Holidays", "",
+             "- Baseline: mean of every non-holiday day in the log on the same weekday "
+             "(Mondays for three holidays, Thursdays for Thanksgiving). Full table: `holiday_summary.csv`",
+             f"- For reference, an average Sunday has {sunday_mean:,.0f} attempts.", "",
+             "| Holiday | Date | Attempts | Baseline (same weekday) | % of baseline | Successful | "
+             "Baseline successful | Users | Largest single user |",
+             "|---|---|---:|---:|---:|---:|---:|---:|---|"]
+    for r in summary.itertuples():
+        lines.append(
+            f"| {r.Holiday} | {r.Date} ({r.Weekday[:3]}) | {r.ActualAttempts:,} | {r.BaselineMeanAttempts:,.0f} "
+            f"(n={r.BaselineDays}, {r.BaselineMinAttempts:,}–{r.BaselineMaxAttempts:,}) | {r.AttemptsPctOfBaseline}% | "
+            f"{r.ActualSuccessful:,} | {r.BaselineMeanSuccessful:,.0f} | {r.ActualUsers} | "
+            f"{r.TopUser}: {r.TopUserAttempts:,} ({r.TopUserFailed:,} failed, {r.TopUserMainCountry}) |")
+    lines += ["", f"![Holiday logins vs same-weekday baseline]({chart_path.relative_to(ROOT).as_posix()})"]
+    return lines
+
+
+def holiday_chart(summary):
+    """Grouped bars per holiday: same-weekday baseline vs actual. The actual bar is
+    split so a single user who dominates a holiday is visible as its own segment."""
+    base_c, actual_c, spike_c, ink, ink2, grid = "#c4c4c4", "#257de0", "#e0531f", "#191919", "#666666", "#e6e6e6"
+    x = range(len(summary))
+    w = 0.38
+    fig, ax = plt.subplots(figsize=(9, 5))
+    ax.bar([i - w / 2 for i in x], summary["BaselineMeanAttempts"], w,
+           color=base_c, label="Baseline: average same weekday")
+    # A user is called out separately when they make up over half of that holiday's attempts.
+    dominant = summary["TopUserAttempts"] > summary["ActualAttempts"] / 2
+    rest = summary["ActualAttempts"].where(~dominant, summary["AttemptsExcludingTopUser"])
+    ax.bar([i + w / 2 for i in x], rest, w, color=actual_c, label="Actual attempts on the holiday")
+    spike = summary["TopUserAttempts"].where(dominant, 0)
+    if dominant.any():
+        who = summary.loc[dominant].iloc[0]
+        ax.bar([i + w / 2 for i in x], spike, w, bottom=rest, color=spike_c,
+               edgecolor="white", linewidth=2,
+               label=f"…of which {who.TopUser}: {who.TopUserAttempts:,} ({who.TopUserFailed:,} failed, mostly {who.TopUserMainCountry})")
+    for i, r in summary.iterrows():
+        ax.text(i - w / 2, r.BaselineMeanAttempts + 120, f"{r.BaselineMeanAttempts:,.0f}",
+                ha="center", fontsize=9, color=ink2)
+        ax.text(i + w / 2, r.ActualAttempts + 120, f"{r.ActualAttempts:,}", ha="center", fontsize=9, color=ink)
+    ax.set_xticks(list(x))
+    ax.set_xticklabels([f"{r.Holiday}\n{r.Date} ({r.Weekday[:3]})" for r in summary.itertuples()], fontsize=9)
+    ax.set_ylabel("Login attempts", color=ink2)
+    ax.set_ylim(0, summary[["BaselineMeanAttempts", "ActualAttempts"]].max().max() * 1.25)
+    ax.yaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(lambda v, _: f"{v:,.0f}"))
+    ax.set_title("Holiday login attempts vs. same-weekday baseline", loc="left", fontsize=13, color=ink)
+    ax.legend(loc="upper right", frameon=False, fontsize=9, labelcolor=ink2)
+    ax.grid(axis="y", color=grid, lw=1)
+    ax.set_axisbelow(True)
+    ax.tick_params(colors=ink2)
+    for s in ("top", "right", "left"):
+        ax.spines[s].set_visible(False)
+    ax.spines["bottom"].set_color(base_c)
+    fig.tight_layout()
+    CHART_DIR.mkdir(exist_ok=True)
+    chart_path = CHART_DIR / "holiday_logins_vs_baseline.png"
+    fig.savefig(chart_path, dpi=150)
+    plt.close(fig)
+    return chart_path
+
+
 def main():
     log, emp = load_data()
     sections = [part1_basic_stats, part2_employee_logins, part3_failure_rates,
-                part4_access_exceptions, part5_missing_entries]
+                part4_access_exceptions, part5_missing_entries, part6_holidays]
     out = [f"# FACTS — ACC {COURSE}, {NETID}", "",
            "_Generated by `bot.py`. Do not edit by hand; re-run `python bot.py`._", ""]
     for section in sections:
