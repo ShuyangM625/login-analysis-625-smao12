@@ -569,10 +569,123 @@ def part7_travel(log, emp):
     return lines
 
 
+START_WINDOW_MIN = 24  # width (minutes) of the window tested for clustered start times
+
+
+def part8_first_login_times(log, emp):
+    """Part 7 exploration: when does each employee's day start? For every
+    (employee, date) take the first attempt's minute-of-hour, find the densest
+    START_WINDOW_MIN-minute window (wrapping round the hour) and compare its share
+    with what evenly spread start times would give. Also checks that LogEntry runs
+    unbroken across midnight, i.e. that overnight records are not missing."""
+    emp_log = log[log["UserName"].isin(emp["UserName"])]
+    first = (emp_log.sort_values(["UserName", "Date", "LoginTime"])
+             .groupby(["UserName", "Date"]).head(1).copy())
+    first["Minute"] = first["LoginTime"].str[3:5].astype(int)
+    by_minute = first["Minute"].value_counts().reindex(range(60), fill_value=0)
+
+    # Densest window of START_WINDOW_MIN consecutive minutes, wrapping past :59.
+    window_counts = {s: int(by_minute[[(s + k) % 60 for k in range(START_WINDOW_MIN)]].sum()) for s in range(60)}
+    w_start = max(window_counts, key=lambda s: (window_counts[s], -s))
+    w_minutes = [(w_start + k) % 60 for k in range(START_WINDOW_MIN)]
+    w_end = w_minutes[-1]
+    in_window = first["Minute"].isin(w_minutes)
+    share = in_window.mean()
+    expected = START_WINDOW_MIN / 60
+
+    # Same window applied to every attempt (not just first-of-day).
+    all_minutes = emp_log["LoginTime"].str[3:5].astype(int)
+    all_in = all_minutes.isin(w_minutes)
+    rate_in = all_in.sum() / START_WINDOW_MIN
+    rate_out = (~all_in).sum() / (60 - START_WINDOW_MIN)
+
+    # Each employee's earliest-ever login: hour group and minute.
+    earliest = emp_log.groupby("UserName")["LoginTime"].min()
+    start_hours = earliest.str[:2].value_counts().sort_index()
+    earliest_in = earliest.str[3:5].astype(int).isin(w_minutes).sum()
+    states = (emp_log.groupby("UserName")["State"].agg(lambda s: s.value_counts().index[0])
+              .reindex(earliest.index))
+    hour_groups_per_state = pd.crosstab(states, earliest.str[:2])
+
+    # Day-level first attempt (all usernames) and LogEntry continuity across midnight.
+    day_first = log.groupby("Date")["LoginTime"].min()
+    ordered = log.assign(N=log["LogEntry"].astype(int)).sort_values("N")
+    boundary = ordered["Date"] != ordered["Date"].shift()
+    jumps = (ordered["N"] - ordered["N"].shift())[boundary].iloc[1:]
+    broken = ordered.loc[jumps[jumps > 1].index]
+
+    chart_path = first_login_minute_chart(by_minute, w_minutes, share, expected, len(first))
+
+    lines = ["## Employees' daily first-login times (Part 7 exploration)", "",
+             f"- Employee-days analysed: **{len(first):,}** (first attempt of each employee on each date, "
+             "success or failure; timestamps carry no time zone)",
+             f"- Densest {START_WINDOW_MIN}-minute window of first-login minute: **:{w_start:02d}–:{w_end:02d}** "
+             f"past the hour, holding **{share:.1%}** of employee-days "
+             f"(evenly spread start times would put {expected:.0%} in any {START_WINDOW_MIN}-minute window); "
+             f"outside it: {int((~in_window).sum()):,} employee-days",
+             f"- All employee attempts: {rate_in:,.0f} per minute-of-hour inside :{w_start:02d}–:{w_end:02d} vs "
+             f"{rate_out:,.0f} outside ({rate_in / rate_out - 1:+.0%})",
+             f"- Each employee's earliest-ever login falls in that window for **{earliest_in} of {len(earliest)}** "
+             f"employees; most common earliest time: {earliest.value_counts().index[0]} "
+             f"({earliest.value_counts().iloc[0]} employees)",
+             f"- Earliest attempt of each day (all usernames): median {day_first.sort_values().iloc[len(day_first) // 2]}, "
+             f"earliest {day_first.min()}, latest {day_first.max()}",
+             f"- LogEntry across midnight: {len(jumps)} day boundaries, {len(broken)} with a gap "
+             f"({', '.join(f'{d:%Y-%m-%d}' for d in broken['Date'])}; see missing LogEntry section)", "",
+             "### Employees by hour of their earliest-ever login", "",
+             "| Hour | " + " | ".join(start_hours.index) + " |",
+             "|---|" + "---:|" * len(start_hours),
+             "| Employees | " + " | ".join(str(n) for n in start_hours.values) + " |", "",
+             "Main states (5+ employees) by earliest-login hour:", "",
+             "| State | " + " | ".join(hour_groups_per_state.columns) + " |",
+             "|---|" + "---:|" * len(hour_groups_per_state.columns)]
+    big = hour_groups_per_state[hour_groups_per_state.sum(axis=1) >= 5]
+    lines += [f"| {st} | " + " | ".join(str(v) for v in row) + " |" for st, row in big.iterrows()]
+    lines += ["", f"![First-login minute of the hour]({chart_path.relative_to(ROOT).as_posix()})"]
+    return lines
+
+
+def first_login_minute_chart(by_minute, w_minutes, share, expected, n_days):
+    """Bar per minute-of-hour (0-59) of each employee's daily first login; bars in the
+    densest window highlighted; dashed line = count if start minutes were spread evenly."""
+    accent, muted, ink, ink2, grid = "#e0531f", "#c4c4c4", "#191919", "#666666", "#e6e6e6"
+    fig, ax = plt.subplots(figsize=(10, 4.8))
+    colors = [accent if m in w_minutes else muted for m in by_minute.index]
+    ax.bar(by_minute.index, by_minute.values, width=0.8, color=colors)
+    even = n_days / 60
+    ax.axhline(even, color=ink2, lw=1, ls="--")
+    ax.text(30, even * 1.15, f"if start minutes were spread evenly: {even:,.0f} per minute",
+            color=ink2, fontsize=9, ha="center", va="bottom")
+    ax.text(0.5, 0.75, f"Highlighted :{w_minutes[0]:02d}–:{w_minutes[-1]:02d}: {share:.1%} of employee-days\n"
+            f"(even spread would give {expected:.0%})",
+            transform=ax.transAxes, ha="center", va="top", fontsize=10, color=ink)
+    ax.set_xlim(-0.8, 59.8)
+    ax.set_xticks(range(0, 60, 5))
+    ax.set_xticklabels([f":{m:02d}" for m in range(0, 60, 5)])
+    ax.set_xlabel("Minute past the hour of the employee's first login that day", color=ink2)
+    ax.set_ylabel("Employee-days", color=ink2)
+    ax.yaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(lambda v, _: f"{v:,.0f}"))
+    ax.set_title(f"When each employee's day starts: first-login minute ({n_days:,} employee-days)",
+                 loc="left", fontsize=13, color=ink)
+    ax.grid(axis="y", color=grid, lw=1)
+    ax.set_axisbelow(True)
+    ax.tick_params(colors=ink2, labelsize=9)
+    for s in ("top", "right", "left"):
+        ax.spines[s].set_visible(False)
+    ax.spines["bottom"].set_color(muted)
+    fig.tight_layout()
+    CHART_DIR.mkdir(exist_ok=True)
+    chart_path = CHART_DIR / "first_login_minute.png"
+    fig.savefig(chart_path, dpi=150)
+    plt.close(fig)
+    return chart_path
+
+
 def main():
     log, emp = load_data()
     sections = [part1_basic_stats, part2_employee_logins, part3_failure_rates,
-                part4_access_exceptions, part5_missing_entries, part6_holidays, part7_travel]
+                part4_access_exceptions, part5_missing_entries, part6_holidays, part7_travel,
+                part8_first_login_times]
     out = [f"# FACTS — ACC {COURSE}, {NETID}", "",
            "_Generated by `bot.py`. Do not edit by hand; re-run `python bot.py`._", ""]
     for section in sections:
