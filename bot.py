@@ -431,6 +431,69 @@ MIN_MILES = 100     # below this, treat a location change as geolocation noise
 MAX_GROUND_MPH = 65  # faster than this between logins means the trip couldn't be driven
 
 
+def travel_chart(pairs, flags):
+    """Log-log scatter of hours between consecutive U.S. logins vs distance, for every
+    pair >= MIN_MILES apart. Diagonal lines are constant speeds, so the band above the
+    driving-speed line is where a trip would need a flight."""
+    accent, muted, ink, ink2, grid = "#e0531f", "#9c9c9c", "#191919", "#666666", "#e6e6e6"
+    moved = pairs[pairs["DistanceMiles"] >= MIN_MILES]
+    flagged = moved.index.isin(flags.index)
+    flagged_users = set(flags["UserName"])
+    # Same user's long trips on the flagged route that were slow enough to pass the rule.
+    route_min = flags["DistanceMiles"].min() * 0.9 if len(flags) else np.inf
+    same_route = (~flagged & moved["UserName"].isin(flagged_users)
+                  & (moved["DistanceMiles"] >= route_min))
+    other = ~flagged & ~same_route
+
+    fig, ax = plt.subplots(figsize=(9, 6))
+    x_lo, x_hi = 2, moved["HoursBetween"].max() * 1.3
+    ax.fill_between([x_lo, x_hi], [MAX_GROUND_MPH * x_lo, MAX_GROUND_MPH * x_hi], 5000,
+                    color=accent, alpha=0.06, lw=0, zorder=0)
+    for mph, style, label in [(MAX_GROUND_MPH, "--", f"{MAX_GROUND_MPH} mph: fastest drivable"),
+                              (500, ":", "500 mph: commercial jet")]:
+        ax.plot([x_lo, x_hi], [mph * x_lo, mph * x_hi], color=ink2, lw=1, ls=style, zorder=1)
+        x_lab = 2500 / mph if mph * x_hi > 2500 else x_hi / 1.6
+        ax.text(x_lab, mph * x_lab * 1.08, label, color=ink2, fontsize=8, rotation=0, ha="right", va="bottom")
+    ax.axhline(MIN_MILES, color=ink2, lw=1, ls="-.", zorder=1,
+               label=f"{MIN_MILES} mi: smaller moves treated as location noise")
+
+    ax.scatter(moved.loc[other, "HoursBetween"], moved.loc[other, "DistanceMiles"], s=14,
+               color=muted, alpha=0.5, lw=0, label=f"Other pairs ≥ {MIN_MILES} mi apart ({int(other.sum()):,})", zorder=2)
+    ax.scatter(moved.loc[same_route, "HoursBetween"], moved.loc[same_route, "DistanceMiles"], s=30,
+               facecolors="none", edgecolors=accent, lw=1.2,
+               label=f"Same user & route, not flagged ({int(same_route.sum())})", zorder=3)
+    ax.scatter(moved.loc[flagged, "HoursBetween"], moved.loc[flagged, "DistanceMiles"], s=30,
+               color=accent, edgecolors="white", lw=0.8,
+               label=f"Flagged: {', '.join(sorted(flagged_users))} ({int(flagged.sum())})", zorder=4)
+
+    ax.set_xscale("log")
+    ax.set_yscale("log")
+    ax.set_xlim(x_lo, x_hi)
+    ax.set_ylim(MIN_MILES * 0.8, 3000)
+    tick = matplotlib.ticker.FuncFormatter(lambda v, _: f"{v:,.0f}")
+    ax.xaxis.set_major_formatter(tick)
+    ax.yaxis.set_major_formatter(tick)
+    ax.set_xticks([t for t in [2, 4, 8, 12, 24, 48, 96, 168, 336] if t <= x_hi])
+    ax.set_yticks([100, 200, 500, 1000, 2000])
+    ax.minorticks_off()
+    ax.set_xlabel("Hours since the user's previous U.S. login (log scale)", color=ink2)
+    ax.set_ylabel("Distance from previous login, miles (log scale)", color=ink2)
+    ax.set_title("Consecutive U.S. logins: distance vs. time between them", loc="left", fontsize=13, color=ink)
+    ax.legend(loc="center right", bbox_to_anchor=(1.0, 0.62), frameon=True, facecolor="white", edgecolor="white", framealpha=0.9, fontsize=9, labelcolor=ink2)
+    ax.grid(color=grid, lw=1, zorder=0)
+    ax.tick_params(colors=ink2, labelsize=9)
+    for s in ("top", "right"):
+        ax.spines[s].set_visible(False)
+    for s in ("left", "bottom"):
+        ax.spines[s].set_color(muted)
+    fig.tight_layout()
+    CHART_DIR.mkdir(exist_ok=True)
+    chart_path = CHART_DIR / "travel_distance_vs_time.png"
+    fig.savefig(chart_path, dpi=150)
+    plt.close(fig)
+    return chart_path
+
+
 def part7_travel(log, emp):
     """US logins only: for each user's consecutive attempts, distance, elapsed time
     and implied speed. Flag pairs >= MIN_MILES apart needing > MAX_GROUND_MPH."""
@@ -482,8 +545,9 @@ def part7_travel(log, emp):
              f"- Rule: flag if distance ≥ {MIN_MILES} mi **and** implied speed > {MAX_GROUND_MPH} mph "
              "(faster than continuous highway driving, so the trip would require a flight). "
              f"Below {MIN_MILES} mi is treated as geolocation noise "
-             f"({(pairs['DistanceMiles'] > 0).sum():,} pairs moved at all; 99th percentile "
-             f"{pairs.loc[pairs['DistanceMiles'] > 0, 'DistanceMiles'].quantile(0.99):.1f} mi).",
+             f"({(pairs['DistanceMiles'] > 0).sum():,} pairs moved at all; "
+             f"{((pairs['DistanceMiles'] > 0) & ~far).sum() / (pairs['DistanceMiles'] > 0).sum():.1%} "
+             f"of those moved less than {MIN_MILES} mi).",
              f"- **Flagged pairs: {len(out):,}**; **same day: {int(out['SameDay'].sum()):,}**. "
              "Full list: `distance_flags.csv`",
              f"- Pairs ≥ {MIN_MILES} mi apart: {len(moved):,}; on the same day: {int(moved['SameDay'].sum()):,}; "
@@ -500,6 +564,8 @@ def part7_travel(log, emp):
                              & (moved["DistanceMiles"] >= f["DistanceMiles"].min() * 0.9)]
         lines.append(f"|  ↳ all {len(all_switches)} switches on this route, incl. slower ones "
                      f"(weekends / multi-day gaps) | | | | | |")
+    chart_path = travel_chart(pairs, flags)
+    lines += ["", f"![Distance vs time between consecutive U.S. logins]({chart_path.relative_to(ROOT).as_posix()})"]
     return lines
 
 
