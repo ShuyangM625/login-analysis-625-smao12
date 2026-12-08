@@ -37,17 +37,34 @@ I haven't seen the underlying data here, so this rests on the figures you descri
 
 Your baseline/expectation and what the bot found:
 
-[What did you expect, and what did the bot compute?]
+I expected much fewer login attempts than on regular workdays. The bot found that Memorial Day, Labor Day, and Thanksgiving had only about 2% of their normal login attempts. However, Independence Day had 8,533 attempts, which was 105.4% of the baseline. 
 
 The agent's take:
-- Agent's answer: [paste it]
-- Do you agree? [yes/no, and why or why not]
+- Agent's answer:
+  **Independence Day (2022-07-04) is the outlier.** It recorded 8,533 login attempts, which is 105.4% of the baseline mean of about 8,095. The other three holidays ran at roughly 2% of baseline (164 to 180 attempts), which fits an expectation of far fewer logins.
+
+The extra volume is almost all failures from a single account, not employees working:
+
+  **EJeanneau51 made 8,445 of the 8,533 attempts, and 8,444 of those failed.** Excluding that account leaves 88 attempts, even lower than the other holidays.
+  **The account's main country is North Korea.** That is a very unusual origin for a company login, so it needs checking.
+  **Only 75 logins succeeded (1.1% of baseline), from 73 users.** The normal holiday pattern of small, ordinary activity held. The spike is one account hammering the system.
+
+What I'd investigate:
+
+1. **What actually happened in those 8,445 attempts.** Look at the timing (a burst or steady rate), the source IPs and whether they changed, the user agents, and which usernames were targeted. A single account failing over and over could be a brute-force or credential-guessing attack. It could also be a misconfigured script or a stale saved password.
+2. **Whether EJeanneau51 is a real user and whether the account was compromised.** Check the account's owner, normal location, and role. Check whether any of the 1 successful attempt came from that account, and from where, since a success after thousands of failures would be a serious sign.
+3. **Whether the North Korea attribution is trustworthy.** Verify it against the raw IP geolocation. It could be a VPN exit node, a spoofed address or a bad geo-lookup rather than the user's real location.
+4. **Whether this ties back to your deletion question.** Check whether 2022-07-04 is one of the 13 dates with missing entries, and whether any records for this account or around this burst were later deleted. A noisy attack day is a plausible reason someone would want entries removed. It would also make you recheck whether DSketch54 is the right suspect.
+5. **Whether the lockout controls worked.** Over 8,000 failures on one account should have triggered lockouts or alerts. If it didn't, that is a control gap to report whatever the cause.
+
+One caveat: the baseline uses a Monday-heavy weekday mean of about 8,095, but the Sunday mean is 717. The holidays are all weekdays, so the comparison is reasonable. Still, the roughly 2% figures for the other three holidays show just how far below the weekday baseline a normal holiday sits, which makes the outlier even clearer.
+- Do you agree? I agree with the agent because Independence Day had 8,533 login attempts, while the other three holidays had fewer than 200 attempts each.
 
 ## Part 6 — Travel distance
 
 Your threshold and what the bot flagged:
 
-[What threshold or rule did you use, and how many pairs did it flag?]
+I used a threshold of at least 100 miles and a travel speed greater than 65 mph to identify unusual login pairs. The bot flagged 46 pairs, and none of them occurred on the same day. All 46 pairs belonged to the same employee, MPiddlesden66. The account frequently switched between California and Illinois, which are about 1,780 miles apart. The frequent location changes are suspicious and may indicate account sharing or VPN.
 
 The agent's take:
 - Agent's answer: [paste it]
