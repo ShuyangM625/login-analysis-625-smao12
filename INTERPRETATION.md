@@ -67,9 +67,29 @@ Your threshold and what the bot flagged:
 I used a threshold of at least 100 miles and a travel speed greater than 65 mph to identify unusual login pairs. The bot flagged 46 pairs, and none of them occurred on the same day. All 46 pairs belonged to the same employee, MPiddlesden66. The account frequently switched between California and Illinois, which are about 1,780 miles apart. The frequent location changes are suspicious and may indicate account sharing or VPN.
 
 The agent's take:
-- Agent's answer: [paste it]
-- Do you agree? [yes/no, and why or why not]
+- Agent's answer: The main thing in this file is that all 46 flagged pairs belong to one account, **MPiddlesden66 (Marney Piddlesden)**. Every pair flips between central Illinois and coastal California (about 1,760 to 1,790 miles). All of them span an overnight gap, and none are same-day. In 45 of the 46 pairs, the second login lands between 07:48 and 08:08. That makes the question about the account's overall pattern more than about any single pair.
+
+## What separates "worth investigating" from "explainable"
+**Feasibility.** Compare the implied speed to what a person could actually do. A trip near or above airliner speed (about 500 mph) is physically impossible. Here every pair is 74 to 219 mph, so speed alone doesn't rule travel out, and no pair is impossible on its face.
+**Known or new location.** A new IP or country that has never appeared for the user is suspicious. Recurring IPs mean stable access points, which looks more like a habit than a compromise. Both states reuse the same IPs here (for example 173.230.116.22 to 24 in California and 73.246.117.19 in Illinois).
+**One-off or repeated.** One flagged pair is probably a trip. Dozens of near-identical flips over seven months need a structural explanation, such as shared credentials, a second person or device, or a remote-access setup.
+**Success or failure.** A failed login from a known IP that is followed by a success is usually a typo. A new IP with failures followed by a success is the pattern to worry about.
+**Location precision.** Many different IPs share exactly the same coordinates (for example 40.13169861, -88.28540039). That means the geolocation is city-level or centroid-level. That can explain a few tens of miles of error, but not 1,780.
+**Corroboration.** Check VPN logs, badge or calendar data, and the manager's knowledge of the person's work arrangement.
+
+## Three calls
+
+1. **Row 5: 2022-05-11 14:11 Illinois → 2022-05-12 08:08 California (Failure). Explainable.** The failure came from 68.6.87.232, and the same IP logged in successfully at 19:28 that evening. That is a typo and retry from a known address. The geography is still part of the larger pattern.
+2. **Row 10: 2022-06-16 23:46 Illinois → 2022-06-17 07:53 California (Failure), 219.4 mph, the fastest in the file. Investigate.** Covering 1,782 miles in 8.1 hours means leaving shortly after midnight and still being online by 07:53, which is very unlikely for one person. Both IPs are ones the account has used before, so this looks less like an outside attacker. It looks more like shared use of the account or a second access point.
+3. **Row 47: 2022-11-23 22:48 California → 2022-11-24 19:14 Illinois (Thanksgiving), 20.4 hours, 87 mph. Explainable.** There was plenty of time for a flight the night before the holiday. It is also the only pair where the second login is not around 07:50, and the Illinois IP (73.246.117.19) is a known one. I'd dismiss it on its own. It looks like all the other flips, though, so the call depends on explaining the account-level pattern.
+
+## What I'd do next
+
+Row 10 and the overall pattern are the reason to escalate. A person flipping coasts about 46 times in 29 weeks, with a login at nearly the same minute each morning in both places, is hard to explain by travel. I'd confirm the person's actual work locations with HR or their manager. I'd also check whether two people share these credentials and whether a remote-desktop or VPN host explains the second location.
+
+This file only holds flagged pairs, so I can't see how often the account logs in without flipping. That rate would show how unusual the flipping is. The timestamps' timezone also isn't stated, and it matters for the 07:50 pattern.
+- Do you agree? I agree. Because all 46 flagged pairs belong to the same employee, who frequently switches between Illinois and California.
 
 ## Part 7 — What we found on our own
 
-[What did you look for? What (if anything) did you find? Do you think it's worth escalating? What's one additional check that would help you decide?]
+I looked for unusual patterns in employees' daily first-login times. I found that 99.6% occurred between minute 48 of one hour and minute 11 of the next. This unusual pattern is worth investigating because it may affect data reliability. I would check whether the timestamps reflect actual login times or an automated process.
